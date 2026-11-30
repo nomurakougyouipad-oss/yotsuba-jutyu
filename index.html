@@ -181,7 +181,7 @@ main{padding:10px 16px 90px}
     <label>客先担当<input id="f_kyaku" list="dl_kyaku" autocomplete="off"></label>
   </div>
   <div class="two">
-    <label>よつば注番<input id="f_ychuban" autocomplete="off" placeholder="例 OH27013"><small id="ywarn" style="display:none;color:var(--red)">OH・OS・OFではありません。小川ポンプの工事ですか？</small></label>
+    <label>よつば注番<input id="f_ychuban" autocomplete="off" placeholder="例 OH27013"><small id="ywarn" style="display:none;color:var(--red)">OH・OS・OF・HDではありません。小川ポンプの工事ですか？</small></label>
     <label>注番(小川ポンプ)<input id="f_chuban" autocomplete="off"></label>
   </div>
   <div class="two">
@@ -225,6 +225,7 @@ main{padding:10px 16px 90px}
   <h2>PDF・Excelで保存</h2>
   <label>題名<input id="p_title"></label>
   <label class="chk"><input type="checkbox" id="p_biko" checked>備考の中身も入れる</label>
+  <label class="chk"><input type="checkbox" id="p_y">よつば注番の列も入れる</label>
   <p class="hint">どちらも今のExcelと同じ形で出ます。PDFは、次の画面でプリンターを「PDFに保存」にして保存してください。</p>
   <div class="acts">
     <button type="button" class="btn" id="pdfCancel">やめる</button>
@@ -250,6 +251,14 @@ main{padding:10px 16px 90px}
   <p class="hint" id="leakHint"></p>
   <div class="leak" id="leakList"></div>
   <div class="acts"><button class="btn" id="leakClose">閉じる</button></div>
+</div></dialog>
+
+<!-- 日報とつなぐ -->
+<dialog id="auto"><div class="dl">
+  <h2>日報とつなぐ</h2>
+  <p class="hint" id="autoHint"></p>
+  <div class="leak" id="autoList" style="max-height:60vh;overflow:auto"></div>
+  <div class="acts"><button class="btn" id="autoClose">やめる</button><button class="btn main" id="autoGo">つなぐ</button></div>
 </div></dialog>
 
 <!-- 仕分け待ち -->
@@ -296,6 +305,7 @@ main{padding:10px 16px 90px}
   <h2>その他</h2>
   <div style="display:grid;gap:10px">
     <button class="btn" id="copyOpen">前の月から工事を持ってくる</button>
+    <button class="btn" id="autoOpen">日報とつなぐ（よつば注番を自動で入れる）</button>
     <button class="btn" id="ruleOpen">人件費の決まり（社内だけ）</button>
     <button class="btn" id="saveFile">データをファイルに保存(予備)</button>
     <button class="btn" id="loadFile">保存したファイルから戻す</button>
@@ -376,8 +386,8 @@ function render(){
   $('dl_tanto').innerHTML=opts('tanto');$('dl_kyaku').innerHTML=opts('kyaku');
 }
 
-/* 小川ポンプの工事は OH(保全)・OS(施設工事)・OF だけ。OK・OT・OY などは入れない */
-const OGAWA=/^(OH|OS|OF)/i;
+/* 小川ポンプの工事は OH(保全)・OS(施設工事)・OF・HD(東動力) だけ。OK・OT・OY などは入れない */
+const OGAWA=/^(OH|OS|OF|HD)/i;
 const ywarn=()=>{const v=$('f_ychuban').value.trim();$('ywarn').style.display=v&&!OGAWA.test(v)?'block':'none'};
 $('f_ychuban').addEventListener('input',()=>{const el=$('f_ychuban'),p=el.selectionStart;el.value=el.value.toUpperCase().replace(/[Ａ-Ｚａ-ｚ０-９]/g,c=>String.fromCharCode(c.charCodeAt(0)-65248).toUpperCase());el.setSelectionRange(p,p);ywarn()});
 
@@ -395,7 +405,7 @@ async function loadNippo(){
   catch(e){console.error(e);nip.state='ng'}
   render();
 }
-function refreshNippo(){nip.p={};nip.rows={};nip.all=null;loadNippo()}
+function refreshNippo(){nip.p={};nip.rows={};nip.all=null;nidx=null;loadNippo()}
 const nipReady=k=>!!(nip.rows[k]&&nip.rows[shift(k,-1)]);
 const normNo=s=>String(s||'').trim().toUpperCase().replace(/[Ａ-Ｚａ-ｚ０-９]/g,c=>String.fromCharCode(c.charCodeAt(0)-65248).toUpperCase());
 const hsum=x=>Object.values(x.h||{}).reduce((a,v)=>a+(Number(v)||0),0);
@@ -436,7 +446,8 @@ function noChubanAll(){
 }
 const sorted=()=>marks().sort||{};
 const setSorted=(k,v)=>setMark('sort',k,v==null?null:stamp(v));
-const unsorted=()=>noChubanAll().filter(n=>!sorted()[n.k]).sort((a,b)=>(b.hint-a.hint)||(b.hours-a.hours));
+const linkedNN=()=>new Set(rows().flatMap(r=>r.nnames||[]));
+const unsorted=()=>{const ln=linkedNN();return noChubanAll().filter(n=>!sorted()[n.k]&&!ln.has(n.k)).sort((a,b)=>(b.hint-a.hint)||(b.hours-a.hours))};
 const others=()=>noChubanAll().filter(n=>sorted()[n.k]?.v==='other');
 
 function leakBox(){
@@ -447,7 +458,9 @@ function leakBox(){
   const b1=l.length?`<div class="alert"><span><i class="pc" style="font-style:normal">${period(cur)}の</i>日報にあるのに一覧にない工事 <b>${l.length}件</b></span><button class="btn" data-act="leak">確認する</button></div>`:'';
   const b2=u.length?`<div class="alert" style="background:#eef4fb;border-color:#a9c4e6"><span>注番のない日報で、まだ仕分けていない作業 <b>${u.length}件</b></span><button class="btn" data-act="sort">仕分けする</button></div>`:'';
   const ok=!l.length&&!u.length?`<div class="alert" style="background:#eef7f1;border-color:#9fd1b5"><span>${period(cur)}の日報は、ぜんぶ確認ずみです</span>${skipped().length?'<button class="btn" data-act="leak">請求しないにした工事</button>':''}</div>`:'';
-  return b1+b2+ok;
+  const un=pRows(cur).length?rows().filter(r=>!linked(r)).length:0;
+  const b3=un?`<div class="alert" style="background:#f4f0fa;border-color:#cdbfe3"><span>日報とまだつないでいない工事 <b>${un}件</b>（原価が出ません）</span><button class="btn" data-act="auto">つなぐ</button></div>`:'';
+  return b1+b2+b3+(un?ok.replace('ぜんぶ確認ずみです','の請求漏れチェックは確認ずみです'):ok);
 }
 const me=()=>{try{return localStorage.getItem(KEY+'-me')||''}catch(e){return ''}};
 let afterName=null;
@@ -464,7 +477,7 @@ function openSort(){
   $('sort').showModal();
 }
 function openLeak(){
-  $('leakHint').textContent=`${period(cur)}に日報で作業の打刻がある、小川ポンプの工事(OH・OS・OF)です。請求する工事は「一覧に追加」、今月は請求しない工事は「請求しない」を押してください。`;
+  $('leakHint').textContent=`${period(cur)}に日報で作業の打刻がある、小川ポンプの工事(OH・OS・OF・HD)です。請求する工事は「一覧に追加」、今月は請求しない工事は「請求しない」を押してください。`;
   const l=leaks(),s=skipped();
   $('leakList').innerHTML=(l.map(n=>`<div><p>${esc(n.name)}<br><small>よつば注番 ${esc(n.ychuban)}・作業 ${n.days}日・最後 ${esc(n.last)}${n.prev?'・<b>先月の一覧にあり</b>':''}</small></p><button class="btn main" data-add="${esc(n.ychuban)}">一覧に追加</button><button class="btn" data-skip="${esc(n.ychuban)}">請求しない</button></div>`).join('')||'<p style="padding:12px;margin:0">一覧にない工事はありません。</p>')
     +(s.length?`<p style="padding:10px 12px 4px;margin:0;color:var(--sub);font-size:13px;border-top:1px solid var(--line)">「請求しない」にした工事</p>`+s.map(n=>`<div style="color:var(--sub)"><p>${esc(n.name)}<br><small>${esc(n.ychuban)}　/　${esc(n.skip.by||'だれか')}さんが ${esc(n.skip.at||'')} に「請求しない」</small></p><button class="btn" data-unskip="${esc(n.ychuban)}">元に戻す</button></div>`).join(''):'');
@@ -511,6 +524,71 @@ $('fileList').addEventListener('click',async e=>{
   if(d){const i=+d.dataset.del;if(delArm===i){const f=dfiles().splice(i,1)[0];delArm=null;if(CLOUD)cloud.delFile(f).catch(()=>{});save();render();toast(`「${f.name}」を消しました`)}else delArm=i;renderFiles()}
 });
 
+/* ---- 一覧の工事と日報をつなぐ（件名の似ぐあいで候補を出す。決めるのは人） ---- */
+const mNorm=s=>{s=String(s||'').normalize('NFKC').toUpperCase();
+  s=s.replace(/\d+-\d+(納|まで)/g,'').replace(/\((工期|納期)未定\)/g,'').replace(/トレロン/g,'TO').replace(/テトロン/g,'TE').replace(/コンベアー/g,'コンベア').replace(/C\/V|CV/g,'コンベア').replace(/東レ/g,'');
+  return s.replace(/[\s・\-－_\/()（）.,、。【】「」]/g,'').replace(/TO重(?!合)/g,'TO重合').replace(/修理|工事|の/g,'')};
+const mBg=s=>{const o=new Set();for(let i=0;i<s.length-1;i++)o.add(s.slice(i,i+2));if(!o.size&&s)o.add(s);return o};
+const mDice=(a,b)=>{const A=mBg(a),B=mBg(b);if(!A.size||!B.size)return 0;let n=0;A.forEach(x=>{if(B.has(x))n++});return 2*n/(A.size+B.size)};
+const listMonth=d=>{let[y,m,dd]=String(d).split('-').map(Number);if(dd>20){m++;if(m>12){m=1;y++}}return `${y}-${String(m).padStart(2,'0')}`};
+// 日報では同じ工事が OT と OH/OS/OF の両方の番号で入っていることがある（例 OT26306 と OH26306）。原価はどちらも数える
+const twins=no=>{const m=/^O[HSF](\d+)$/.exec(no);return m?[no,'OT'+m[1]]:[no]};
+const linked=r=>!!(normNo(r.ychuban)||(r.nnames&&r.nnames.length));
+const monthOf=r=>Object.keys(db.months).find(m=>(db.months[m]||[]).includes(r))||cur;
+let nidx=null;
+function nipIndex(){
+  if(nidx)return nidx;const jobs={},non={};
+  for(const m in nip.rows)for(const x of nip.rows[m]){
+    if(x.off||!hsum(x))continue;const L=listMonth(x.d),no=normNo(x.no),j=nkey(x.j);
+    if(no){const a=jobs[no]||(jobs[no]={no,names:new Set(),p:new Set()});if(jobName(no))a.names.add(jobName(no));if(j)a.names.add(j);a.p.add(L)}
+    else if(j){const a=non[j]||(non[j]={j,p:new Set()});a.p.add(L)}}
+  const has=new Set(Object.keys(jobs));
+  const jl=Object.values(jobs).filter(a=>{const m=/^OT(\d+)$/.exec(a.no);return !(m&&['OH','OS','OF'].some(p=>has.has(p+m[1])))});
+  jl.forEach(a=>{a.ns=[...a.names].map(mNorm);a.label=[...a.names][0]||''});
+  const nl=Object.values(non);nl.forEach(a=>a.n=mNorm(a.j));
+  return nidx={jobs:jl,non:nl};
+}
+function candidates(r,m){
+  const ix=nipIndex(),n=mNorm(r.name);if(!n)return [];
+  const near=new Set([shift(m,-1),m,shift(m,1)]),ok=p=>[...p].some(x=>near.has(x)),out=[];
+  for(const a of ix.jobs){if(!ok(a.p))continue;let s=0;for(const x of a.ns)s=Math.max(s,mDice(n,x));if(s>=0.45)out.push({t:'no',v:a.no,label:`${a.no}　${a.label}`,s})}
+  for(const a of ix.non){if(!ok(a.p))continue;const s=mDice(n,a.n);if(s>=0.45)out.push({t:'nn',v:a.j,label:`注番なし　${a.j}`,s})}
+  return out.sort((a,b)=>b.s-a.s).slice(0,4);
+}
+const sure=c=>c.length&&c[0].s>=(c[0].t==='nn'?0.85:0.8)&&c[0].s-(c[1]?c[1].s:0)>=0.08;
+function applyLink(r,c){
+  const day=new Date().toLocaleDateString('ja-JP',{month:'numeric',day:'numeric'});
+  if(c.t==='no')r.ychuban=c.v;else r.nnames=[...new Set([...(r.nnames||[]),c.v])];
+  r.upBy=me();r.upAt=day;
+}
+let autoItems=[];
+async function openAuto(){
+  $('more').close();$('autoList').innerHTML='<p style="padding:12px;margin:0">日報を読みこんでいます…</p>';$('autoHint').textContent='';$('autoGo').disabled=true;$('auto').showModal();
+  try{if(CLOUD&&cloud.loadAll)await cloud.loadAll();await loadAllNippo();nidx=null}catch(e){console.error(e);$('autoList').innerHTML='<p style="padding:12px;margin:0">日報を読めませんでした。少し待ってからもう一度開いてください。</p>';return}
+  autoItems=[];
+  for(const m of Object.keys(db.months).sort().reverse())for(const r of db.months[m]||[]){if(linked(r))continue;const c=candidates(r,m);if(c.length)autoItems.push({r,m,c,sure:sure(c)})}
+  // 同じ月に同じ注番が2件「自動」になったら、どちらも人にえらんでもらう
+  const seen={};autoItems.filter(x=>x.sure).forEach(x=>{const k=x.m+'|'+x.c[0].v;(seen[k]||=[]).push(x)});Object.values(seen).forEach(l=>{if(l.length>1)l.forEach(x=>x.sure=false)});
+  const a=autoItems.filter(x=>x.sure),b=autoItems.filter(x=>!x.sure);
+  $('autoHint').textContent=`日報とつながっていない工事のうち、件名が似ている日報の工事をさがしました。チェックが入っているものは「つなぐ」を押すと、よつば注番が入ります。`;
+  const row=(x,i)=>x.sure
+    ?`<div><label style="display:flex;gap:10px;align-items:flex-start;margin:0;flex:1;font-weight:400"><input type="checkbox" data-a="${i}" checked style="width:auto;margin-top:4px"><p>${esc(x.r.name)}<br><small>${label(x.m)}　→　${esc(x.c[0].label)}</small></p></label></div>`
+    :`<div><p>${esc(x.r.name)}<br><small>${label(x.m)}</small><br><select data-b="${i}" style="margin-top:6px;width:100%"><option value="">どれとつなぐ？（えらばなくてもよい）</option>${x.c.map((c,k)=>`<option value="${k}">${esc(c.label)}</option>`).join('')}</select></p></div>`;
+  $('autoList').innerHTML=(a.length?`<p style="padding:10px 12px 4px;margin:0;font-weight:700">自動でつなぐもの（${a.length}件）</p>`:'')+autoItems.map((x,i)=>x.sure?row(x,i):'').join('')
+    +(b.length?`<p style="padding:10px 12px 4px;margin:0;font-weight:700;border-top:1px solid var(--line)">えらんでほしいもの（${b.length}件）</p>`:'')+autoItems.map((x,i)=>x.sure?'':row(x,i)).join('')
+    ||'<p style="padding:12px;margin:0">つなげる工事は見つかりませんでした。</p>';
+  $('autoGo').disabled=!autoItems.length;
+}
+function doAuto(){
+  let n=0;
+  $('autoList').querySelectorAll('[data-a]').forEach(el=>{if(el.checked){const x=autoItems[+el.dataset.a];applyLink(x.r,x.c[0]);n++}});
+  $('autoList').querySelectorAll('[data-b]').forEach(el=>{if(el.value!==''){const x=autoItems[+el.dataset.b];applyLink(x.r,x.c[+el.value]);n++}});
+  save();render();$('auto').close();toast(n?`${n}件を日報とつなぎました`:'つないだ工事はありません');
+}
+$('autoOpen').onclick=()=>needName(openAuto);
+$('autoClose').onclick=()=>$('auto').close();
+$('autoGo').onclick=()=>needName(doAuto);
+
 /* ---- 社内だけの原価（日報の作業時間 × 1時間あたりの人件費）。PDF・Excelの処理からは一切読まない ---- */
 // 人件費の決まり：1日の金額 ÷ 1日の時間 = 時給。残業は時給 × 倍率（小川ポンプ：20,000円 ÷ 8時間 = 2,500円、残業 ×1.25 = 3,125円）
 const H_KEYS=['平日現場','平日工場','現場残業','工場残業','早出','深夜','休日現場','休日工場','移動行き','移動帰り','突発'];
@@ -520,37 +598,45 @@ function loadAllNippo(){
   if(!nip.all)nip.all=(async()=>{
     const r=await fetch(NIPPO_URL+'nippo.json?shallow=true',{cache:'no-store'});if(!r.ok)throw new Error('nippo '+r.status);
     const ms=Object.keys(await r.json()||{}).filter(m=>/^\d{4}-\d{2}$/.test(m));
-    await Promise.all(ms.map(loadNM));return ms;
+    await Promise.all(ms.map(loadNM));nidx=null;return ms;
   })().catch(e=>{nip.all=null;throw e});
   return nip.all;
 }
-function jobHours(no){
-  const c=costRule(),ot=new Set(c.otKeys);let normal=0,over=0,people=new Set(),days=new Set(),first='',last='';
+function jobHours(r){
+  const c=costRule(),ot=new Set(c.otKeys),nos=new Set(normNo(r.ychuban)?twins(normNo(r.ychuban)):[]),nn=new Set(r.nnames||[]);let normal=0,over=0,people=new Set(),days=new Set(),first='',last='';
   for(const m in nip.rows)for(const x of nip.rows[m]){
-    if(x.off||normNo(x.no)!==no)continue;
+    if(x.off)continue;const xn=normNo(x.no);if(!(xn?nos.has(xn):nn.has(nkey(x.j))))continue;
     let any=false;for(const[k,v]of Object.entries(x.h||{})){const n=Number(v)||0;if(!n)continue;any=true;if(ot.has(k))over+=n;else normal+=n}
     if(!any)continue;people.add(x.n);days.add(x.d);if(!first||x.d<first)first=x.d;if(x.d>last)last=x.d;
   }
   return {normal,over,people:people.size,days:days.size,first,last};
 }
 const hfmt=n=>Math.round(n*100)/100;
+let costCands=[],unlinkArm=false;
+const linkText=r=>[normNo(r.ychuban),...(r.nnames||[]).map(x=>'注番なし「'+x+'」')].filter(Boolean).join('、');
 async function renderCost(){
-  const r=detailRow,no=normNo(r.ychuban),c=costRule();
+  const r=detailRow,c=costRule();
   const rate=Math.round(c.day/c.hours),orate=Math.round(rate*c.ot);
   const note=`<p class="note">時給は 1日${yen(c.day)}円 ÷ ${c.hours}時間 = ${yen(rate)}円、残業（${c.otKeys.join('・')||'なし'}）は ${yen(orate)}円。協力の人の時間も入っています。決まりは「…」→「人件費の決まり」で変えられます。PDF・Excelには出ません。</p>`;
-  if(!no){$('costBody').innerHTML=`<p style="margin:10px 0 4px">よつば注番が入っていないので、日報の時間を数えられません。「直す」からよつば注番を入れてください。</p>`+note;return}
   $('costBody').innerHTML='<p style="margin:10px 0">日報を読みこんでいます…</p>';
   try{await loadAllNippo()}catch(e){console.error(e);if(detailRow===r)$('costBody').innerHTML='<p style="margin:10px 0">日報アプリを読めませんでした。インターネットを確認して、開き直してください。</p>';return}
   if(detailRow!==r)return;
-  const h=jobHours(no);
-  if(!h.days){$('costBody').innerHTML=`<p style="margin:10px 0 4px">日報に「${esc(no)}」の作業はまだありません。</p>`+note;return}
+  if(!linked(r)){
+    costCands=candidates(r,monthOf(r));
+    $('costBody').innerHTML=`<p style="margin:10px 0 6px">この工事は、まだ日報とつながっていません。日報のどの工事か えらぶと、原価が出ます。</p>`
+      +(costCands.length?`<div class="leak" style="margin:0 0 8px;background:#fff">${costCands.map((x,i)=>`<div><p>${esc(x.label)}</p><button type="button" class="btn" data-link="${i}">これ</button></div>`).join('')}</div>`:'<p style="margin:0 0 8px">件名が似ている日報の工事が見つかりませんでした。「中身を直す」で よつば注番 を入れてください。</p>')+note;
+    return;
+  }
+  const h=jobHours(r),lt=esc(linkText(r));
+  const relink=`<p class="note" style="margin-top:8px">つないでいる日報：${lt}　<button type="button" class="btn" data-unlink style="padding:2px 10px;font-size:12px">${unlinkArm?'本当につなぎ直す':'つなぎ直す'}</button></p>`;
+  if(!h.days){$('costBody').innerHTML=`<p style="margin:10px 0 4px">日報に、この工事の作業はまだありません。</p>`+relink+note;return}
   const cn=Math.round(h.normal*rate),co=Math.round(h.over*orate),cost=cn+co,amt=Number(r.amount)||0,left=amt-cost,pct=amt?Math.round(left/amt*100):0;
-  $('costBody').innerHTML=`<p style="margin:10px 0 0;font-size:13px;color:#6b5a8a">この工事（${esc(no)}）の日報を、最初から全部数えた時間です。${md(h.first)}〜${md(h.last)}・${h.days}日・${h.people}人が作業</p><table>
+  $('costBody').innerHTML=`<p style="margin:10px 0 0;font-size:13px;color:#6b5a8a">この工事の日報を、最初から全部数えた時間です。${md(h.first)}〜${md(h.last)}・${h.days}日・${h.people}人が作業</p><table>
     <tr><td>ふつうの時間<br><small style="color:#6b5a8a">${hfmt(h.normal)}時間 × ${yen(rate)}円</small></td><td>${yen(cn)}円</td></tr>
     <tr><td>残業の時間<br><small style="color:#6b5a8a">${hfmt(h.over)}時間 × ${yen(orate)}円（${c.ot}倍）</small></td><td>${yen(co)}円</td></tr>
     <tr><td>人件費の合計</td><td>${yen(cost)}円</td></tr>
     <tr><td>請求金額</td><td>${amt?yen(amt)+'円':'まだ入っていません'}</td></tr>
-    ${amt?`<tr class="big"><td>残り</td><td style="color:${left<0?'var(--red)':'#1f7a4d'}">${yen(left)}円（${pct}%）</td></tr>`:''}</table>`+note;
+    ${amt?`<tr class="big"><td>残り</td><td style="color:${left<0?'var(--red)':'#1f7a4d'}">${yen(left)}円（${pct}%）</td></tr>`:''}</table>`+relink+note;
 }
 function openRule(){const c=costRule();$('r_keys').innerHTML=H_KEYS.map(k=>`<label><input type="checkbox" value="${k}"${c.otKeys.includes(k)?' checked':''}>${k}</label>`).join('');$('r_day').value=yen(c.day);$('r_hours').value=c.hours;$('r_ot').value=c.ot;ruleCalc();$('more').close();$('rule').showModal()}
 function ruleCalc(){const d=toNum($('r_day').value)||0,h=parseFloat($('r_hours').value)||0,o=parseFloat($('r_ot').value)||0,rate=h?Math.round(d/h):0;$('r_out').textContent=`時給 ${yen(rate)}円　/　残業 ${yen(Math.round(rate*o))}円`}
@@ -559,10 +645,15 @@ function openDetail(r){
   $('d_name').textContent=r.name;
   const m=[['担当者',r.tanto],['客先担当',r.kyaku],['よつば注番',r.ychuban],['注番(小川)',r.chuban],['金額',r.amount==null?'':yen(r.amount)+'円'],['備考',r.biko]].filter(x=>x[1]);
   $('d_meta').innerHTML=m.map(([k,v])=>`<span style="white-space:nowrap;margin-right:16px">${k}　<b style="color:var(--ink);font-weight:600">${esc(v)}</b></span>`).join('');
-  $('costBox').open=false;renderCost();
+  $('costBox').open=false;unlinkArm=false;renderCost();
   renderFiles();$('detail').showModal();
 }
 $('d_close').onclick=()=>$('detail').close();
+$('costBody').addEventListener('click',e=>{
+  const l=e.target.closest('[data-link]'),u=e.target.closest('[data-unlink]');
+  if(l)needName(()=>{applyLink(detailRow,costCands[+l.dataset.link]);save();render();openDetail(detailRow);$('costBox').open=true;toast('日報とつなぎました')});
+  if(u){if(!unlinkArm){unlinkArm=true;renderCost();return}unlinkArm=false;needName(()=>{const r=detailRow;delete r.nnames;r.ychuban='';r.upBy=me();r.upAt=new Date().toLocaleDateString('ja-JP',{month:'numeric',day:'numeric'});save();render();openDetail(r);$('costBox').open=true})}
+});
 $('ruleOpen').onclick=openRule;
 ['r_day','r_hours','r_ot'].forEach(id=>$(id).addEventListener('input',ruleCalc));
 $('ruleCancel').onclick=()=>$('rule').close();
@@ -572,15 +663,16 @@ $('d_edit').onclick=()=>{$('detail').close();openEdit(detailRow)};
 /* ---- 入力 ---- */
 let editing=null;
 const toNum=s=>{s=String(s||'').replace(/[０-９]/g,c=>String.fromCharCode(c.charCodeAt(0)-65248)).replace(/[,，円\s]/g,'');return s===''?null:(isNaN(+s)?null:Math.round(+s))};
+let editPre=null;
 function openEdit(r,pre){
-  editing=r||null;
+  editing=r||null;editPre=pre||null;
   $('editTitle').textContent=r?'工事を直す':'工事を追加';
   $('editLeft').style.visibility=r?'visible':'hidden';
   const last=rows()[rows().length-1]||{};
   FIELDS.forEach(f=>{$('f_'+f).value=r?(f==='amount'?(r.amount==null?'':yen(r.amount)):(r[f]||'')):(f==='tanto'?(last.tanto||''):'')});
   $('who').textContent=r?[r.by?`${r.by}さんが ${r.at} に入力`:'',r.upBy?`${r.upBy}さんが ${r.upAt} に直した`:''].filter(Boolean).join('　/　'):'';
   $('who').style.display=$('who').textContent?'':'none';
-  if(pre)for(const k in pre)$('f_'+k).value=pre[k];
+  if(pre)for(const k in pre)if($('f_'+k))$('f_'+k).value=pre[k];
   ywarn();
   $('moreF').open=!!(r&&r.kotei);
   $('edit').showModal();if(matchMedia('(hover:hover)').matches)$('f_name').focus();else document.activeElement.blur();
@@ -596,7 +688,7 @@ function saveEdit(){
   const day=new Date().toLocaleDateString('ja-JP',{month:'numeric',day:'numeric'});
   if(editing){if(FIELDS.some(f=>(editing[f]??'')!==(v[f]??''))){v.upBy=me();v.upAt=day}Object.assign(editing,v)}
   else{
-    v.by=me();v.at=day;v.id=Math.random().toString(36).slice(2);
+    v.by=me();v.at=day;v.id=Math.random().toString(36).slice(2);if(editPre&&editPre.nnames)v.nnames=editPre.nnames;
     const l=rows();let at=-1;l.forEach((r,i)=>{if((r.tanto||'')===v.tanto)at=i});
     at<0?l.push(v):l.splice(at+1,0,v);
   }
@@ -619,7 +711,7 @@ function move(d){
 $('upBtn').onclick=()=>move(-1);$('downBtn').onclick=()=>move(1);
 
 $('list').addEventListener('click',e=>{
-  const a=e.target.closest('[data-act]');if(a){const t=a.dataset.act;t==='add'?openEdit():t==='leak'?openLeak():t==='sort'?openSort():t==='nipretry'?refreshNippo():openCopy();return}
+  const a=e.target.closest('[data-act]');if(a){const t=a.dataset.act;t==='add'?openEdit():t==='leak'?openLeak():t==='sort'?openSort():t==='nipretry'?refreshNippo():t==='auto'?needName(openAuto):openCopy();return}
   const row=e.target.closest('.row');if(row)openDetail(rows().find(r=>r.id===row.dataset.id));
 });
 $('list').addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.classList.contains('row'))e.target.click()});
@@ -636,7 +728,7 @@ $('leakList').addEventListener('click',e=>{const a=e.target.closest('[data-add]'
 $('leakClose').onclick=()=>$('leak').close();
 $('sortList').addEventListener('click',e=>{const b=e.target.closest('[data-k]');if(!b)return;needName(()=>doSort(b))});
 function doSort(b){const n=unsorted().find(x=>x.k===b.dataset.k);setSorted(n.k,b.dataset.v);
-  if(b.dataset.v==='ogawa'){$('sort').close();openEdit(null,{name:n.name})}else{openSort();render()}
+  if(b.dataset.v==='ogawa'){$('sort').close();openEdit(null,{name:n.name,nnames:[n.k]})}else{openSort();render()}
   render();toast(b.dataset.v==='ogawa'?'小川の工事にしました。金額などを入れて保存してください':`「${n.name}」は小川ではない作業にしました`)}
 $('otherLink').onclick=openOther;
 $('otherList').addEventListener('click',e=>{const b=e.target.closest('[data-back]');if(!b)return;setSorted(b.dataset.back,null);render();openOther();toast('仕分け待ちに戻しました')});
@@ -664,13 +756,14 @@ $('copyCancel').onclick=()=>$('copy').close();
 $('pdfBtn').onclick=()=>{
   $('p_title').value=`${+cur.split('-')[1]}月　受注工事`;
   $('p_biko').checked=db.settings.biko2??true;
+  $('p_y').checked=cur>='2026-12';
   $('pdf').showModal();
 };
 $('pdfCancel').onclick=()=>$('pdf').close();
 // PDFとExcelで共通の並び（担当者ごとに1行あけ、下は空き行で72行まで）
 function layout(){
   db.settings.biko2=$('p_biko').checked;save();
-  const list=rows(),showB=$('p_biko').checked,hasY=list.some(r=>r.ychuban);
+  const list=rows(),showB=$('p_biko').checked,hasY=$('p_y').checked;
   const cols=[['name','件名',50],['tanto','担当者',13.4],['kotei','行程',14.6],['kyaku','客先担当',14.1],['chuban','注番',14.1],['amount','よつば',13.8,'g n']];
   if(hasY)cols.push(['ychuban','よつば注番',13]);
   cols.push(['biko','備考',30.1,'l']);
@@ -801,10 +894,12 @@ async function startCloud(){
       const l=snap.docs.map(d=>{const data=d.data();synced.set(d.id,stable(data));const o={...data};delete o.month;delete o.ord;
         const ex=old.get(d.id);if(ex){for(const k of Object.keys(ex))if(k!=='id'&&!(k in o))delete ex[k];return Object.assign(ex,o,{id:d.id,_o:data.ord??0})}return {...o,id:d.id,_o:data.ord??0}});
       l.sort((a,b)=>a._o-b._o);l.forEach(r=>delete r._o);
-      db.months[m]=l;
+      db.months[m]=l;loadedM.add(m);
       if(m===cur){render();if($('detail').open&&detailRow)renderFiles()}
     },e=>{console.error(e);toast('データを読めませんでした')});
   };
+  const loadedM=new Set();
+  cloud.loadAll=async()=>{const sn=await F.getDocs(jobs);const ms=[...new Set(sn.docs.map(d=>d.data().month).filter(Boolean))];ms.forEach(watch);for(let i=0;i<60&&ms.some(m=>!loadedM.has(m));i++)await new Promise(r=>setTimeout(r,100));return ms};
   const watchCur=()=>{watch(cur);watch(shift(cur,-1));watchMarks(cur)};
   const wm=new Set();
   const watchMarks=m=>{if(wm.has(m))return;wm.add(m);F.onSnapshot(F.doc(fs,'marks',m),d=>{(db.marks||={})[m]=d.exists()?d.data():{};if(m===cur){render();if($('leak').open)openLeak();if($('sort').open)openSort()}},e=>console.error(e))};
