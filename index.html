@@ -503,6 +503,8 @@ function renderFiles(){
   const draftFiles=dfiles();
   $('fileList').innerHTML=draftFiles.length?draftFiles.map((f,i)=>`<div class="f"><p>${esc(f.name)}<br><small>${kb(f.size)}・${esc(f.by||'')}${f.by?'さん ':''}${esc(f.at||'')}</small></p><button type="button" class="btn" data-open="${i}">開く</button><button type="button" class="btn danger" data-del="${i}">${delArm===i?'本当に消す':'消す'}</button></div>`).join(''):'<div class="none">まだファイルはありません。</div>';
 }
+// PDFと写真はブラウザで見る。それ以外（Excel・Wordなど）はダウンロードしてパソコンのアプリで開く
+const viewable=f=>/pdf|image/i.test(f.type||'')||/\.(pdf|png|jpe?g|gif|webp)$/i.test(f.name||'');
 async function addFiles(list){
   for(const f of list){
     if(f.size>20*1024*1024){toast(`「${f.name}」は大きすぎます（20MBまで）`);continue}
@@ -510,6 +512,7 @@ async function addFiles(list){
     let path='';
     try{if(CLOUD){toast(`「${f.name}」を保存しています…`);path=await cloud.putFile(detailRow.id,fid,f)}else await putBlob(fid,f)}catch(e){console.error(e);toast('ファイルを保存できませんでした');continue}
     dfiles().push({fid,path,name:f.name,size:f.size,type:f.type,by:me(),at:new Date().toLocaleDateString('ja-JP',{month:'numeric',day:'numeric'})});
+    save();renderFiles(); // 1つ付けるごとにすぐ保存（ほかの人の変更が届いても消えないように）
   }
   delArm=null;save();render();renderFiles();
   if(CLOUD)toast('保存しました');
@@ -522,10 +525,13 @@ const dz=$('drop');
 dz.addEventListener('drop',e=>{const l=[...e.dataTransfer.files];if(l.length)needName(()=>addFiles(l))});
 $('fileList').addEventListener('click',async e=>{
   const o=e.target.closest('[data-open]'),d=e.target.closest('[data-del]');
-  if(o&&CLOUD){const f=dfiles()[+o.dataset.open];const w=window.open('','_blank');try{const u=await cloud.fileUrl(f.path);if(w)w.location=u;else location.href=u}catch(err){if(w)w.close();toast('ファイルを開けませんでした')}return}
+  if(o&&CLOUD){const f=dfiles()[+o.dataset.open];
+    if(viewable(f)){const w=window.open('','_blank');try{const u=await cloud.fileUrl(f);if(w)w.location=u;else location.href=u}catch(err){if(w)w.close();toast('ファイルを開けませんでした')}return}
+    toast(`「${f.name}」をダウンロードしています…`);
+    try{const u=await cloud.fileUrl(f);const a=document.createElement('a');a.href=u;a.download=f.name;a.rel='noopener';document.body.appendChild(a);a.click();a.remove()}catch(err){console.error(err);toast('ファイルを開けませんでした')}return}
   if(o){const f=dfiles()[+o.dataset.open];const b=await getBlob(f.fid).catch(()=>null);if(!b){toast('ファイルが見つかりません');return}
     const a=document.createElement('a');a.href=URL.createObjectURL(b);
-    if(/pdf|image/.test(f.type))a.target='_blank';else a.download=f.name;
+    if(viewable(f))a.target='_blank';else a.download=f.name;
     document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000)}
   if(d){const i=+d.dataset.del;if(delArm===i){const f=dfiles().splice(i,1)[0];delArm=null;if(CLOUD)cloud.delFile(f).catch(()=>{});save();render();toast(`「${f.name}」を消しました`)}else delArm=i;renderFiles()}
 });
@@ -912,8 +918,11 @@ async function startCloud(){
   cloud.mark=(m,type,key,val)=>F.setDoc(F.doc(fs,'marks',m),{[type]:{[key]:val==null?F.deleteField():val}},{merge:true}).catch(err);
   F.onSnapshot(F.doc(fs,'settings','main'),d=>{db.settings=d.exists()?d.data():{};syncedSettings=stable(clean(db.settings))});
   F.onSnapshot(F.doc(fs,'stats','usage'),d=>{usage=d.exists()?d.data():{bytes:0,imported:false};showUsage()});
-  cloud.putFile=async(rowId,fid,f)=>{const path=`files/${rowId}/${fid}`;await S.uploadBytes(S.ref(st,path),f,{contentType:f.type||'application/octet-stream',contentDisposition:`inline; filename*=UTF-8''${encodeURIComponent(f.name)}`});F.setDoc(F.doc(fs,'stats','usage'),{bytes:F.increment(f.size)},{merge:true});return path};
-  cloud.fileUrl=path=>S.getDownloadURL(S.ref(st,path));
+  cloud.putFile=async(rowId,fid,f)=>{const path=`files/${rowId}/${fid}`;await S.uploadBytes(S.ref(st,path),f,{contentType:f.type||'application/octet-stream',contentDisposition:`${viewable(f)?'inline':'attachment'}; filename*=UTF-8''${encodeURIComponent(f.name)}`});F.setDoc(F.doc(fs,'stats','usage'),{bytes:F.increment(f.size)},{merge:true});return path};
+  cloud.fileUrl=async f=>{const r=S.ref(st,f.path);
+    // ExcelやWordなどは「ダウンロード」させる（前に付けたファイルも、開くときに直す）。名前は付けたときのまま
+    if(!viewable(f))await S.updateMetadata(r,{contentDisposition:`attachment; filename*=UTF-8''${encodeURIComponent(f.name)}`}).catch(e=>console.warn(e));
+    return S.getDownloadURL(r)};
   cloud.delFile=async f=>{if(f.path)await S.deleteObject(S.ref(st,f.path));await F.setDoc(F.doc(fs,'stats','usage'),{bytes:F.increment(-(f.size||0))},{merge:true})};
   cloud.backup=async()=>{const sn=await F.getDocs(jobs);const months={};sn.docs.forEach(d=>{const x=d.data();(months[x.month]||=[]).push({...x,id:d.id})});for(const m in months)months[m].sort((a,b)=>(a.ord??0)-(b.ord??0));return {months,settings:db.settings}};
   let armImport=false;
