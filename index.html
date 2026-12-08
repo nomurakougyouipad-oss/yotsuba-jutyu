@@ -97,8 +97,8 @@ dialog::backdrop{background:rgba(20,30,25,.45)}
 #xview .xh p{margin:0;flex:1;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #xv_tabs{display:flex;gap:6px;flex-wrap:wrap;padding:0 12px}#xv_tabs:not(:empty){padding:8px 12px;border-bottom:1px solid var(--line)}#xv_tabs .btn{height:34px;font-size:14px}
 #xv_body{flex:1;overflow:auto;padding:10px;background:#fff}
-#xv_body table{border-collapse:collapse;font-size:13px}
-#xv_body td{border:1px solid #d6d6d6;padding:3px 6px;white-space:pre-wrap;vertical-align:top;min-width:2em;max-width:28em}
+#xv_body table{border-collapse:collapse;font-size:13px;table-layout:fixed}
+#xv_body td{border:1px solid #e3e3e3;padding:2px 4px;white-space:pre;vertical-align:top;overflow:visible;height:20px}
 #xv_body td.n{text-align:right;white-space:nowrap}
 #xview .xl{color:#666;text-align:center;margin:40px 0}
 .dl{padding:20px}
@@ -539,7 +539,7 @@ async function unzip(buf){ // ZIPの中身を {名前:Uint8Array} にする（�
   }
   return out;
 }
-const XR=200,XC=40; // 1枚に出すのは200行・40列まで
+const XR=200,XC=40,PV=2; // 1枚に出すのは200行・40列まで。PV＝表の作り方の版（変えると前の表を作り直す）
 async function readXlsx(file){
   const z=await unzip(await file.arrayBuffer());const td=new TextDecoder();
   const X=n=>z[n]?new DOMParser().parseFromString(td.decode(z[n]),'application/xml'):null;
@@ -556,10 +556,13 @@ async function readXlsx(file){
     if(s.getAttribute('state')&&s.getAttribute('state')!=='visible')continue;
     const rid=[...s.attributes].find(a=>a.localName==='id'&&a.name!=='sheetId');let t=rels[rid&&rid.value]||'';
     t=t.startsWith('/')?t.slice(1):'xl/'+t.replace(/^\.\//,'');const doc=X(t);if(!doc)continue;
-    const cells={};let mr=0,mc=0;
+    const cells={};let mr=0,mc=0,r0=1e9,c0=1e9;
+    const hc=new Set(),hr=new Set(),cw={};
+    for(const c of tags(doc,'col')){const a=+c.getAttribute('min'),b=Math.min(+c.getAttribute('max'),XC);for(let i=a;i<=b;i++){if(c.getAttribute('hidden')==='1'||c.getAttribute('hidden')==='true')hc.add(i);else if(c.getAttribute('width'))cw[i]=+c.getAttribute('width')}}
+    for(const r of tags(doc,'row'))if(r.getAttribute('hidden')==='1'||r.getAttribute('hidden')==='true')hr.add(+r.getAttribute('r'));
     const col=a=>{let c=0;for(const ch of a.replace(/\d+/,''))c=c*26+ch.charCodeAt(0)-64;return c};
     for(const c of tags(doc,'c')){
-      const ref=c.getAttribute('r');if(!ref)continue;const r=+ref.replace(/\D+/,''),cc=col(ref);if(r>XR||cc>XC)continue;
+      const ref=c.getAttribute('r');if(!ref)continue;const r=+ref.replace(/\D+/,''),cc=col(ref);if(r>XR||cc>XC||hr.has(r)||hc.has(cc))continue;
       const ty=c.getAttribute('t'),vEl=tags(c,'v')[0];let val='';
       if(ty==='s'&&vEl)val=ss[+vEl.textContent]??'';
       else if(ty==='inlineStr')val=txt(tags(c,'is')[0]);
@@ -569,17 +572,19 @@ async function readXlsx(file){
         else if(isDate(nf)){const d=new Date(Math.round((num-25569)*86400000));val=num%1&&num<1?d.toISOString().slice(11,16):`${d.getUTCFullYear()}/${d.getUTCMonth()+1}/${d.getUTCDate()}`}
         else if(isPct(nf))val=(Math.round(num*10000)/100)+'%';
         else val=Number.isInteger(num)?num.toLocaleString('ja-JP'):(Math.round(num*100)/100).toLocaleString('ja-JP')}
-      if(val==='')continue;cells[r+','+cc]=val;mr=Math.max(mr,r);mc=Math.max(mc,cc);
+      if(val==='')continue;cells[r+','+cc]=val;mr=Math.max(mr,r);mc=Math.max(mc,cc);r0=Math.min(r0,r);c0=Math.min(c0,cc);
     }
     const skip=new Set(),span={};
     for(const m of tags(doc,'mergeCell')){const[a,b]=(m.getAttribute('ref')||'').split(':');if(!b)continue;
       const r1=+a.replace(/\D+/,''),c1=col(a),r2=Math.min(+b.replace(/\D+/,''),mr),c2=Math.min(col(b),mc);if(r1>mr||c1>mc)continue;
-      span[r1+','+c1]=[r2-r1+1,c2-c1+1];for(let r=r1;r<=r2;r++)for(let c=c1;c<=c2;c++)if(r!==r1||c!==c1)skip.add(r+','+c)}
-    let h='';
-    for(let r=1;r<=mr;r++){let row='';for(let c=1;c<=mc;c++){const k=r+','+c;if(skip.has(k))continue;const sp=span[k];const v=cells[k]??'';
+      let nr=0,nc=0;for(let r=r1;r<=r2;r++)if(!hr.has(r))nr++;for(let c=c1;c<=c2;c++)if(!hc.has(c))nc++;
+      span[r1+','+c1]=[nr,nc];for(let r=r1;r<=r2;r++)for(let c=c1;c<=c2;c++)if(r!==r1||c!==c1)skip.add(r+','+c)}
+    let h='',cg='',tw=0;r0=Math.min(r0,mr);c0=Math.min(c0,mc);
+    for(let c=c0;c<=mc;c++)if(!hc.has(c)){const w=Math.round((cw[c]||8.43)*7+5);tw+=w;cg+=`<col style="width:${w}px">`}
+    for(let r=r0;r<=mr;r++){if(hr.has(r))continue;let row='';for(let c=c0;c<=mc;c++){const k=r+','+c;if(skip.has(k)||hc.has(c))continue;const sp=span[k];const v=cells[k]??'';
       row+=`<td${sp&&sp[0]>1?` rowspan="${sp[0]}"`:''}${sp&&sp[1]>1?` colspan="${sp[1]}"`:''}${/^-?[\d,.]+%?$/.test(v)?' class="n"':''}>${esc(v)}</td>`}
       h+=`<tr>${row}</tr>`}
-    sheets.push({n:s.getAttribute('name')||'',html:h?`<table>${h}</table>`:'',more:tags(doc,'row').length>XR});
+    sheets.push({n:s.getAttribute('name')||'',html:h?`<table style="width:${tw}px"><colgroup>${cg}</colgroup>${h}</table>`:'',more:tags(doc,'row').length>XR});
   }
   let size=0;for(const s of sheets){size+=s.html.length;if(size>700000){s.html='';s.big=1}}
   return sheets;
@@ -1021,9 +1026,9 @@ async function startCloud(){
     // ExcelやWordなどは「ダウンロード」させる（前に付けたファイルも、開くときに直す）。名前は付けたときのまま
     if(!viewable(f))await S.updateMetadata(r,{contentDisposition:`attachment; filename*=UTF-8''${encodeURIComponent(f.name)}`}).catch(e=>console.warn(e));
     return S.getDownloadURL(r)};
-  cloud.putPreview=(fid,name,sheets)=>F.setDoc(F.doc(fs,'previews',fid),{name,sheets,at:Date.now()});
+  cloud.putPreview=(fid,name,sheets)=>F.setDoc(F.doc(fs,'previews',fid),{name,sheets,v:PV,at:Date.now()});
   cloud.getBlob=f=>S.getBlob(S.ref(st,f.path));
-  cloud.getPreview=async fid=>{const d=await F.getDoc(F.doc(fs,'previews',fid));return d.exists()?d.data().sheets:null};
+  cloud.getPreview=async fid=>{const d=await F.getDoc(F.doc(fs,'previews',fid));return d.exists()&&d.data().v===PV?d.data().sheets:null};
   cloud.delFile=async f=>{if(f.pv||isXlsx(f))F.deleteDoc(F.doc(fs,'previews',f.fid)).catch(()=>{});if(f.path)await S.deleteObject(S.ref(st,f.path));await F.setDoc(F.doc(fs,'stats','usage'),{bytes:F.increment(-(f.size||0))},{merge:true})};
   cloud.backup=async()=>{const sn=await F.getDocs(jobs);const months={};sn.docs.forEach(d=>{const x=d.data();(months[x.month]||=[]).push({...x,id:d.id})});for(const m in months)months[m].sort((a,b)=>(a.ord??0)-(b.ord??0));return {months,settings:db.settings}};
   let armImport=false;
