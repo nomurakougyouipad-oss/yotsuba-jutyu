@@ -523,7 +523,7 @@ function renderFiles(){
 // PDFと写真はブラウザで見る。それ以外（Excel・Wordなど）はダウンロードしてパソコンのアプリで開く
 const viewable=f=>/pdf|image/i.test(f.type||'')||/\.(pdf|png|jpe?g|gif|webp)$/i.test(f.name||'');
 // Excel(.xlsx/.xlsm)は、付けるときに中身を読んで表にしておき、「見る」でアプリの中に出す（外のサービスは使わない）
-const office=f=>!!f.pv;
+const office=f=>!!f.pv||(isXlsx(f)&&!!f.path&&(f.size||0)<=10*1024*1024);
 const isXlsx=f=>/\.(xlsx|xlsm)$/i.test(f.name||'');
 async function unzip(buf){ // ZIPの中身を {名前:Uint8Array} にする（ブラウザの機能だけで展開）
   const v=new DataView(buf),u8=new Uint8Array(buf);let e=-1;
@@ -588,7 +588,12 @@ let xvFile=null,xvSheets=[];
 function xvShow(i){$('xv_tabs').innerHTML=xvSheets.length>1?xvSheets.map((s,k)=>`<button type="button" class="btn${k===i?' main':''}" data-sh="${k}">${esc(s.n)}</button>`).join(''):'';
   const s=xvSheets[i];$('xv_body').innerHTML=s.big?'<p class="xl">大きすぎて表示できません。「ダウンロード」で開いてください。</p>':(s.html||'<p class="xl">このシートは空です。</p>')+(s.more?`<p class="hint">${XR}行目までを出しています。続きは「ダウンロード」で開いてください。</p>`:'');$('xv_body').scrollTo(0,0)}
 async function openView(f){xvFile=f;xvSheets=[];$('xv_name').textContent=f.name;$('xv_tabs').innerHTML='';$('xv_body').innerHTML='<p class="xl">読み込んでいます…</p>';$('xview').showModal();
-  try{const sh=await cloud.getPreview(f.fid);if(!sh||!sh.length)throw new Error('none');xvSheets=sh;xvShow(0)}
+  try{let sh=f.pv?await cloud.getPreview(f.fid):null;
+    if(!sh||!sh.length){ // 前に付けたExcel：はじめて見るときに中身を読んで表にし、次からはすぐ出す
+      $('xv_body').innerHTML='<p class="xl">はじめて開くので、表にしています…</p>';
+      sh=await readXlsx(await cloud.getBlob(f));if(!sh.length)throw new Error('none');
+      await cloud.putPreview(f.fid,f.name,sh);if(!f.pv){f.pv=true;save()}}
+    if(xvFile!==f)return;xvSheets=sh;xvShow(0)}
   catch(err){console.error(err);$('xv_body').innerHTML='<p class="xl">表示できませんでした。「ダウンロード」で開いてください。</p>'}}
 $('xv_tabs').addEventListener('click',e=>{const b=e.target.closest('[data-sh]');if(b)xvShow(+b.dataset.sh)});
 async function dlFile(f){toast(`「${f.name}」をダウンロードしています…`);
@@ -1017,8 +1022,9 @@ async function startCloud(){
     if(!viewable(f))await S.updateMetadata(r,{contentDisposition:`attachment; filename*=UTF-8''${encodeURIComponent(f.name)}`}).catch(e=>console.warn(e));
     return S.getDownloadURL(r)};
   cloud.putPreview=(fid,name,sheets)=>F.setDoc(F.doc(fs,'previews',fid),{name,sheets,at:Date.now()});
+  cloud.getBlob=f=>S.getBlob(S.ref(st,f.path));
   cloud.getPreview=async fid=>{const d=await F.getDoc(F.doc(fs,'previews',fid));return d.exists()?d.data().sheets:null};
-  cloud.delFile=async f=>{if(f.pv)F.deleteDoc(F.doc(fs,'previews',f.fid)).catch(()=>{});if(f.path)await S.deleteObject(S.ref(st,f.path));await F.setDoc(F.doc(fs,'stats','usage'),{bytes:F.increment(-(f.size||0))},{merge:true})};
+  cloud.delFile=async f=>{if(f.pv||isXlsx(f))F.deleteDoc(F.doc(fs,'previews',f.fid)).catch(()=>{});if(f.path)await S.deleteObject(S.ref(st,f.path));await F.setDoc(F.doc(fs,'stats','usage'),{bytes:F.increment(-(f.size||0))},{merge:true})};
   cloud.backup=async()=>{const sn=await F.getDocs(jobs);const months={};sn.docs.forEach(d=>{const x=d.data();(months[x.month]||=[]).push({...x,id:d.id})});for(const m in months)months[m].sort((a,b)=>(a.ord??0)-(b.ord??0));return {months,settings:db.settings}};
   let armImport=false;
   $('importBtn').onclick=async()=>{
