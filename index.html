@@ -197,7 +197,7 @@ main{padding:10px 16px 90px}
     <label>客先担当<input id="f_kyaku" list="dl_kyaku" autocomplete="off"></label>
   </div>
   <div class="two">
-    <label>よつば注番<input id="f_ychuban" autocomplete="off" placeholder="例 OH27013"><small id="ywarn" style="display:none;color:var(--red)">OH・OS・OF・HDではありません。小川ポンプの工事ですか？</small></label>
+    <label>よつば注番<input id="f_ychuban" autocomplete="off" placeholder="例 OH27013"><small id="ywarn" style="display:none;color:var(--red)">OH・OS・OF・HD・NDではありません。小川ポンプの工事ですか？</small></label>
     <label>注番(小川ポンプ)<input id="f_chuban" autocomplete="off"></label>
   </div>
   <div class="two">
@@ -309,6 +309,15 @@ main{padding:10px 16px 90px}
 </form></dialog>
 
 <!-- 人件費の決まり -->
+<dialog id="zrReg"><form class="dl" id="zrRegForm">
+  <h2>資材便とつなぐ（材料費を見るため）</h2>
+  <p class="hint">この端末で、資材便の「小川ポンプの工事の材料費の合計」だけを読めるようにします。資材便のデータを変えることはできません。最初の1回だけです。</p>
+  <label>小川P請求の合言葉（野村さんに聞いてください）<input id="zr_code" type="password" autocomplete="off"></label>
+  <label>この端末の名前（資材便の「登録した端末」に出ます）<input id="zr_name" maxlength="20"></label>
+  <p id="zr_err" style="color:var(--red);min-height:1.2em;margin:6px 0"></p>
+  <div class="acts"><button type="button" class="btn" id="zr_cancel">やめる</button><button type="submit" class="btn main" id="zr_ok">つなぐ</button></div>
+</form></dialog>
+
 <dialog id="rule"><form class="dl" id="ruleForm" method="dialog">
   <h2>人件費の決まり（社内だけ）</h2>
   <p class="hint">原価の計算に使います。PDF・Excelには出ません。</p>
@@ -409,8 +418,8 @@ function render(){
   $('dl_tanto').innerHTML=opts('tanto');$('dl_kyaku').innerHTML=opts('kyaku');
 }
 
-/* 小川ポンプの工事は OH(保全)・OS(施設工事)・OF・HD(東動力) だけ。OK・OT・OY などは入れない */
-const OGAWA=/^(OH|OS|OF|HD)/i;
+/* 小川ポンプの工事は OH(保全)・OS(施設工事)・OF・HD(東動力)・ND(西動力。12/9 野村さん) だけ。OK・OT・OY などは入れない */
+const OGAWA=/^(OH|OS|OF|HD|ND)/i;
 const ywarn=()=>{const v=$('f_ychuban').value.trim();$('ywarn').style.display=v&&!OGAWA.test(v)?'block':'none'};
 $('f_ychuban').addEventListener('input',()=>{const el=$('f_ychuban'),p=el.selectionStart;el.value=el.value.toUpperCase().replace(/[Ａ-Ｚａ-ｚ０-９]/g,c=>String.fromCharCode(c.charCodeAt(0)-65248).toUpperCase());el.setSelectionRange(p,p);ywarn()});
 
@@ -500,7 +509,7 @@ function openSort(){
   $('sort').showModal();
 }
 function openLeak(){
-  $('leakHint').textContent=`${period(cur)}に日報で作業の打刻がある、小川ポンプの工事(OH・OS・OF・HD)です。請求する工事は「一覧に追加」、今月は請求しない工事は「請求しない」を押してください。`;
+  $('leakHint').textContent=`${period(cur)}に日報で作業の打刻がある、小川ポンプの工事(OH・OS・OF・HD・ND)です。請求する工事は「一覧に追加」、今月は請求しない工事は「請求しない」を押してください。`;
   const l=leaks(),s=skipped();
   $('leakList').innerHTML=(l.map(n=>`<div><p>${esc(n.name)}<br><small>よつば注番 ${esc(n.ychuban)}・作業 ${n.days}日・最後 ${esc(n.last)}${n.prev?'・<b>先月の一覧にあり</b>':''}</small></p><button class="btn main" data-add="${esc(n.ychuban)}">一覧に追加</button><button class="btn" data-skip="${esc(n.ychuban)}">請求しない</button></div>`).join('')||'<p style="padding:12px;margin:0">一覧にない工事はありません。</p>')
     +(s.length?`<p style="padding:10px 12px 4px;margin:0;color:var(--sub);font-size:13px;border-top:1px solid var(--line)">「請求しない」にした工事</p>`+s.map(n=>`<div style="color:var(--sub)"><p>${esc(n.name)}<br><small>${esc(n.ychuban)}　/　${esc(n.skip.by||'だれか')}さんが ${esc(n.skip.at||'')} に「請求しない」</small></p><button class="btn" data-unskip="${esc(n.ychuban)}">元に戻す</button></div>`).join(''):'');
@@ -744,15 +753,65 @@ async function renderCost(){
   }
   const h=jobHours(r),lt=esc(linkText(r));
   const relink=`<p class="note" style="margin-top:8px">つないでいる日報：${lt}　<button type="button" class="btn" data-unlink style="padding:2px 10px;font-size:12px">${unlinkArm?'本当につなぎ直す':'つなぎ直す'}</button></p>`;
-  if(!h.days){$('costBody').innerHTML=`<p style="margin:10px 0 4px">日報に、この工事の作業はまだありません。</p>`+relink+note;return}
+  if(!h.days){$('costBody').innerHTML=`<p style="margin:10px 0 4px">日報に、この工事の作業はまだありません。</p><div id="matBox"></div>`+relink+note;fillMat(r,0);return}
   const cn=Math.round(h.normal*rate),co=Math.round(h.over*orate),cost=cn+co,amt=Number(r.amount)||0,left=amt-cost,pct=amt?Math.round(left/amt*100):0;
   $('costBody').innerHTML=`<p style="margin:10px 0 0;font-size:13px;color:#6b5a8a">この工事の日報を、最初から全部数えた時間です。${md(h.first)}〜${md(h.last)}・${h.days}日・${h.people}人が作業</p><table>
     <tr><td>ふつうの時間<br><small style="color:#6b5a8a">${hfmt(h.normal)}時間 × ${yen(rate)}円</small></td><td>${yen(cn)}円</td></tr>
     <tr><td>残業の時間<br><small style="color:#6b5a8a">${hfmt(h.over)}時間 × ${yen(orate)}円（${c.ot}倍）</small></td><td>${yen(co)}円</td></tr>
-    <tr><td>人件費の合計</td><td>${yen(cost)}円</td></tr>
-    <tr><td>請求金額</td><td>${amt?yen(amt)+'円':'まだ入っていません'}</td></tr>
-    ${amt?`<tr class="big"><td>残り</td><td style="color:${left<0?'var(--red)':'#1f7a4d'}">${yen(left)}円（${pct}%）</td></tr>`:''}</table>`+relink+note;
+</table><div id="matBox"></div>`+relink+note;
+  fillMat(r,cost);
 }
+/* ---- 材料費（社内だけ）：資材便（よつば資材便・Firebase yotsuba-daicho）のサーバーが作る「小川ポンプの工事の材料費の合計の写し」を読むだけ ----
+   - 読むのは /zairyo/export/ogawa/{注番} だけ（{ total, n, noAmt, mekki, zaiko, kenmei }）。資材便には一切書きこまない
+   - この端末を資材便に「小川P請求の端末（役割 ogawa・読むだけ）」として1回だけ登録する（合言葉は野村さんが決める）
+   - 資材便とは別の名前（zairyo）でつなぐので、同じブラウザで資材便・台帳に登録していても、その登録とぶつからない
+   - PDF・Excelの処理からは一切読まない */
+const ZAIRYO_CONFIG={apiKey:"AIzaSyBcbbpWgnsUO00_CkvSEV7QLCl0sXjKlEw",authDomain:"yotsuba-daicho.firebaseapp.com",databaseURL:"https://yotsuba-daicho-default-rtdb.asia-southeast1.firebasedatabase.app",projectId:"yotsuba-daicho",storageBucket:"yotsuba-daicho.firebasestorage.app",messagingSenderId:"263998950615",appId:"1:263998950615:web:5299df16af54fee4bfb492"};
+const zr={p:null};
+zr.init=()=>zr.p||=(async()=>{
+  const V='https://www.gstatic.com/firebasejs/10.12.2/';
+  const [A,U,D,Fn]=await Promise.all(['firebase-app','firebase-auth','firebase-database','firebase-functions'].map(n=>import(V+n+'.js')));
+  const app=A.initializeApp(ZAIRYO_CONFIG,'zairyo'),auth=U.getAuth(app);
+  await auth.authStateReady();if(!auth.currentUser)await U.signInAnonymously(auth);
+  return{D,Fn,auth,db:D.getDatabase(app),fns:Fn.getFunctions(app,'asia-southeast1')};
+})().catch(e=>{zr.p=null;throw e});
+zr.role=async()=>{const z=await zr.init();return((await z.auth.currentUser.getIdTokenResult()).claims.zr_role)||''};
+/** nos の写しを読む。{state:'ok',list:[写し…]} / {state:'notReg'} / {state:'denied'} */
+zr.read=async nos=>{
+  const z=await zr.init();if(await zr.role()!=='ogawa')return{state:'notReg'};
+  try{const list=[];for(const no of nos){const s=await z.D.get(z.D.ref(z.db,'zairyo/export/ogawa/'+no));if(s.exists())list.push(s.val())}return{state:'ok',list}}
+  catch(e){if(/permission/i.test(String(e&&(e.code||e.message))))return{state:'denied'};throw e}
+};
+const kiki=()=>{const u=navigator.userAgent||'';const os=/iPhone|iPod/.test(u)?'iPhone':/iPad/.test(u)?'iPad':/Android/.test(u)?'Android':/Windows/.test(u)?'Windows':/Mac OS X/.test(u)?'Mac':'';const br=/Edg/.test(u)?'Edge':/Chrome|CriOS/.test(u)?'Chrome':/Safari/.test(u)?'Safari':'';return[os,br].filter(Boolean).join('・')||'わからない'};
+zr.register=async(code,name)=>{const z=await zr.init();await z.Fn.httpsCallable(z.fns,'zairyoRegisterDevice')({kind:'ogawa',code,name,kiki:kiki()});await z.auth.currentUser.getIdToken(true)};
+/** 原価の欄の下：人件費＋材料費＝原価、請求金額、残り。labor＝人件費（日報がなければ 0） */
+async function fillMat(r,labor){
+  const box=$('matBox');if(!box)return;
+  const amt=Number(r.amount)||0;
+  const sum=(mat,matTd)=>{const cost=labor+(mat||0),left=amt-cost,pct=amt?Math.round(left/amt*100):0;
+    return`<table><tr><td>人件費</td><td>${yen(labor)}円</td></tr>${matTd}<tr><td>原価の合計</td><td>${yen(cost)}円</td></tr>
+    <tr><td>請求金額</td><td>${amt?yen(amt)+'円':'まだ入っていません'}</td></tr>${amt?`<tr class="big"><td>残り</td><td style="color:${left<0?'var(--red)':'#1f7a4d'}">${yen(left)}円（${pct}%）</td></tr>`:''}</table>`};
+  const nos=normNo(r.ychuban)?twins(normNo(r.ychuban)):[];
+  if(!CLOUD||!nos.length){box.innerHTML=sum(0,`<tr><td>材料費<br><small style="color:#6b5a8a">${CLOUD?'よつば注番がないので、資材便の材料費は出せません':'見本では材料費は出ません'}</small></td><td>—</td></tr>`);return}
+  box.innerHTML='<p style="margin:10px 0">資材便の材料費を読んでいます…</p>';
+  let res;try{res=await zr.read(nos)}catch(e){console.error(e);res={state:'err'}}
+  if(detailRow!==r||!$('matBox'))return;
+  const msg={notReg:`この端末は、まだ資材便とつないでいません。<button type="button" class="btn" data-zrreg style="padding:2px 10px;font-size:12px">資材便とつなぐ</button>`,
+    denied:'資材便の材料費を読む許可がありません（資材便の準備がまだか、この端末の登録が消されました）。',err:'資材便を読めませんでした。インターネットを確認して、開き直してください。'}[res.state];
+  if(msg){$('matBox').innerHTML=sum(0,`<tr><td>材料費<br><small style="color:#6b5a8a">${msg}</small></td><td>—</td></tr>`);return}
+  const L=res.list,mat=L.reduce((s,x)=>s+(Number(x.total)||0),0),n=L.reduce((s,x)=>s+(x.n||0),0),na=L.reduce((s,x)=>s+(x.noAmt||0),0);
+  const sub=n?`資材便の注文 ${n}件${na?`（金額がまだの注文 ${na}件。材料費はまだ増えます）`:''}`:'資材便に、この注番の注文はありません';
+  $('matBox').innerHTML=sum(mat,`<tr><td>材料費<br><small style="color:#6b5a8a">${sub}</small></td><td>${yen(mat)}円</td></tr>`);
+}
+function openZrReg(){$('zr_code').value='';$('zr_name').value=(me()?me()+'・':'')+kiki();$('zr_err').textContent='';$('zrReg').showModal();$('zr_code').focus()}
+$('zrRegForm').addEventListener('submit',async e=>{e.preventDefault();
+  const code=$('zr_code').value.trim(),name=[...$('zr_name').value.trim()].slice(0,20).join('');
+  if(!code||!name){$('zr_err').textContent='合言葉と、この端末の名前を入れてください';return}
+  $('zr_ok').disabled=true;$('zr_err').textContent='つないでいます…';
+  try{await zr.register(code,name);$('zrReg').close();toast('資材便とつなぎました');renderCost()}
+  catch(err){console.error(err);const m=String(err&&err.message||'');$('zr_err').textContent=/合言葉|名前|まだ決まって|回数|ロック|ログイン/.test(m)?m:'つなげませんでした（'+(err&&err.code||m)+'）。資材便の準備ができているか、野村さんに聞いてください'}
+  finally{$('zr_ok').disabled=false}});
+$('zr_cancel').onclick=()=>$('zrReg').close();
 function openRule(){const c=costRule();$('r_keys').innerHTML=H_KEYS.map(k=>`<label><input type="checkbox" value="${k}"${c.otKeys.includes(k)?' checked':''}>${k}</label>`).join('');$('r_day').value=yen(c.day);$('r_hours').value=c.hours;$('r_ot').value=c.ot;ruleCalc();$('more').close();$('rule').showModal()}
 function ruleCalc(){const d=toNum($('r_day').value)||0,h=parseFloat($('r_hours').value)||0,o=parseFloat($('r_ot').value)||0,rate=h?Math.round(d/h):0;$('r_out').textContent=`時給 ${yen(rate)}円　/　残業 ${yen(Math.round(rate*o))}円`}
 function openDetail(r){
@@ -765,6 +824,7 @@ function openDetail(r){
 }
 $('d_close').onclick=()=>$('detail').close();
 $('costBody').addEventListener('click',e=>{
+  if(e.target.closest('[data-zrreg]')){openZrReg();return}
   const l=e.target.closest('[data-link]'),u=e.target.closest('[data-unlink]');
   if(l)needName(()=>{applyLink(detailRow,costCands[+l.dataset.link]);save();render();openDetail(detailRow);$('costBox').open=true;toast('日報とつなぎました')});
   if(u){if(!unlinkArm){unlinkArm=true;renderCost();return}unlinkArm=false;needName(()=>{const r=detailRow;delete r.nnames;r.ychuban='';r.upBy=me();r.upAt=new Date().toLocaleDateString('ja-JP',{month:'numeric',day:'numeric'});save();render();openDetail(r);$('costBox').open=true})}
