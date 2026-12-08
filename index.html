@@ -95,9 +95,12 @@ dialog::backdrop{background:rgba(20,30,25,.45)}
 #xview .xb{display:flex;flex-direction:column;height:100%}
 #xview .xh{display:flex;gap:8px;align-items:center;padding:10px 12px;border-bottom:1px solid var(--line)}
 #xview .xh p{margin:0;flex:1;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#xview .xw{position:relative;flex:1;background:#f3f3f3}
-#xview iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:transparent}
-#xview .xl{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#666}
+#xv_tabs{display:flex;gap:6px;flex-wrap:wrap;padding:0 12px}#xv_tabs:not(:empty){padding:8px 12px;border-bottom:1px solid var(--line)}#xv_tabs .btn{height:34px;font-size:14px}
+#xv_body{flex:1;overflow:auto;padding:10px;background:#fff}
+#xv_body table{border-collapse:collapse;font-size:13px}
+#xv_body td{border:1px solid #d6d6d6;padding:3px 6px;white-space:pre-wrap;vertical-align:top;min-width:2em;max-width:28em}
+#xv_body td.n{text-align:right;white-space:nowrap}
+#xview .xl{color:#666;text-align:center;margin:40px 0}
 .dl{padding:20px}
 .dl h2{margin:0 0 14px;font-size:20px}
 label{display:block;margin-bottom:12px;font-size:14px;color:var(--sub)}
@@ -233,10 +236,11 @@ main{padding:10px 16px 90px}
   </div>
 </div></dialog>
 
-<!-- Excel・Word・PowerPointをアプリの中で見る（Microsoftの表示サービスを使う） -->
+<!-- Excelをアプリの中で表にして見る -->
 <dialog id="xview"><div class="xb">
   <div class="xh"><p id="xv_name"></p><button type="button" class="btn" id="xv_dl">ダウンロード</button><button type="button" class="btn" id="xv_close">閉じる</button></div>
-  <div class="xw"><div class="xl" id="xv_wait">読み込んでいます…</div><iframe id="xv_frame" title="ファイルのプレビュー"></iframe></div>
+  <div id="xv_tabs"></div>
+  <div id="xv_body"></div>
 </div></dialog>
 
 <!-- PDF・Excelの設定 -->
@@ -518,15 +522,78 @@ function renderFiles(){
 }
 // PDFと写真はブラウザで見る。それ以外（Excel・Wordなど）はダウンロードしてパソコンのアプリで開く
 const viewable=f=>/pdf|image/i.test(f.type||'')||/\.(pdf|png|jpe?g|gif|webp)$/i.test(f.name||'');
-// Excel・Word・PowerPointは「見る」でアプリの中に表示（Microsoftの表示サービス）。10MBまで
-const office=f=>/\.(xlsx|xlsm|xlsb|xls|docx|doc|pptx|ppt)$/i.test(f.name||'')&&(f.size||0)<=10*1024*1024;
-let xvFile=null;
-async function openView(f){xvFile=f;$('xv_name').textContent=f.name;$('xv_wait').textContent='読み込んでいます…';$('xv_frame').src='about:blank';$('xview').showModal();
-  try{const u=await cloud.fileUrl(f);$('xv_frame').src='https://view.officeapps.live.com/op/embed.aspx?src='+encodeURIComponent(u)}
-  catch(err){console.error(err);$('xv_wait').textContent='ファイルを開けませんでした'}}
+// Excel(.xlsx/.xlsm)は、付けるときに中身を読んで表にしておき、「見る」でアプリの中に出す（外のサービスは使わない）
+const office=f=>!!f.pv;
+const isXlsx=f=>/\.(xlsx|xlsm)$/i.test(f.name||'');
+async function unzip(buf){ // ZIPの中身を {名前:Uint8Array} にする（ブラウザの機能だけで展開）
+  const v=new DataView(buf),u8=new Uint8Array(buf);let e=-1;
+  for(let i=u8.length-22;i>=Math.max(0,u8.length-66000);i--)if(v.getUint32(i,true)===0x06054b50){e=i;break}
+  if(e<0)throw new Error('zip');
+  const n=v.getUint16(e+10,true);let p=v.getUint32(e+16,true);const out={};const td=new TextDecoder();
+  for(let k=0;k<n;k++){
+    const meth=v.getUint16(p+10,true),cs=v.getUint32(p+20,true),nl=v.getUint16(p+28,true),xl=v.getUint16(p+30,true),cl=v.getUint16(p+32,true),lo=v.getUint32(p+42,true);
+    const name=td.decode(u8.subarray(p+46,p+46+nl));p+=46+nl+xl+cl;
+    if(!/^xl\/(workbook\.xml|sharedStrings\.xml|styles\.xml|worksheets\/[^/]+\.xml|_rels\/workbook\.xml\.rels)$/.test(name))continue;
+    const ds=lo+30+v.getUint16(lo+26,true)+v.getUint16(lo+28,true);const raw=u8.subarray(ds,ds+cs);
+    out[name]=meth===0?raw:new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+  }
+  return out;
+}
+const XR=200,XC=40; // 1枚に出すのは200行・40列まで
+async function readXlsx(file){
+  const z=await unzip(await file.arrayBuffer());const td=new TextDecoder();
+  const X=n=>z[n]?new DOMParser().parseFromString(td.decode(z[n]),'application/xml'):null;
+  const tags=(el,t)=>el?[...el.getElementsByTagName(t)]:[];
+  const txt=si=>tags(si,'t').filter(t=>t.parentNode.localName!=='rPh').map(t=>t.textContent).join('');
+  const ss=tags(X('xl/sharedStrings.xml'),'si').map(txt);
+  const st=X('xl/styles.xml');const fmts={};tags(st,'numFmt').forEach(x=>fmts[x.getAttribute('numFmtId')]=x.getAttribute('formatCode'));
+  const xfs=tags(tags(st,'cellXfs')[0],'xf').map(x=>+x.getAttribute('numFmtId')||0);
+  const isDate=id=>(id>=14&&id<=22)||(id>=27&&id<=36)||(id>=50&&id<=58)||(fmts[id]&&/[ymd]/i.test(fmts[id].replace(/"[^"]*"|\[[^\]]*\]/g,'')));
+  const isPct=id=>id===9||id===10||(fmts[id]&&/%/.test(fmts[id]));
+  const rels={};tags(X('xl/_rels/workbook.xml.rels'),'Relationship').forEach(r=>rels[r.getAttribute('Id')]=r.getAttribute('Target'));
+  const sheets=[];
+  for(const s of tags(X('xl/workbook.xml'),'sheet')){
+    if(s.getAttribute('state')&&s.getAttribute('state')!=='visible')continue;
+    const rid=[...s.attributes].find(a=>a.localName==='id'&&a.name!=='sheetId');let t=rels[rid&&rid.value]||'';
+    t=t.startsWith('/')?t.slice(1):'xl/'+t.replace(/^\.\//,'');const doc=X(t);if(!doc)continue;
+    const cells={};let mr=0,mc=0;
+    const col=a=>{let c=0;for(const ch of a.replace(/\d+/,''))c=c*26+ch.charCodeAt(0)-64;return c};
+    for(const c of tags(doc,'c')){
+      const ref=c.getAttribute('r');if(!ref)continue;const r=+ref.replace(/\D+/,''),cc=col(ref);if(r>XR||cc>XC)continue;
+      const ty=c.getAttribute('t'),vEl=tags(c,'v')[0];let val='';
+      if(ty==='s'&&vEl)val=ss[+vEl.textContent]??'';
+      else if(ty==='inlineStr')val=txt(tags(c,'is')[0]);
+      else if(ty==='b'&&vEl)val=vEl.textContent==='1'?'TRUE':'FALSE';
+      else if(vEl){const raw=vEl.textContent;const nf=xfs[+c.getAttribute('s')||0]||0;const num=+raw;
+        if(ty==='str'||ty==='e'||raw===''||isNaN(num))val=raw;
+        else if(isDate(nf)){const d=new Date(Math.round((num-25569)*86400000));val=num%1&&num<1?d.toISOString().slice(11,16):`${d.getUTCFullYear()}/${d.getUTCMonth()+1}/${d.getUTCDate()}`}
+        else if(isPct(nf))val=(Math.round(num*10000)/100)+'%';
+        else val=Number.isInteger(num)?num.toLocaleString('ja-JP'):(Math.round(num*100)/100).toLocaleString('ja-JP')}
+      if(val==='')continue;cells[r+','+cc]=val;mr=Math.max(mr,r);mc=Math.max(mc,cc);
+    }
+    const skip=new Set(),span={};
+    for(const m of tags(doc,'mergeCell')){const[a,b]=(m.getAttribute('ref')||'').split(':');if(!b)continue;
+      const r1=+a.replace(/\D+/,''),c1=col(a),r2=Math.min(+b.replace(/\D+/,''),mr),c2=Math.min(col(b),mc);if(r1>mr||c1>mc)continue;
+      span[r1+','+c1]=[r2-r1+1,c2-c1+1];for(let r=r1;r<=r2;r++)for(let c=c1;c<=c2;c++)if(r!==r1||c!==c1)skip.add(r+','+c)}
+    let h='';
+    for(let r=1;r<=mr;r++){let row='';for(let c=1;c<=mc;c++){const k=r+','+c;if(skip.has(k))continue;const sp=span[k];const v=cells[k]??'';
+      row+=`<td${sp&&sp[0]>1?` rowspan="${sp[0]}"`:''}${sp&&sp[1]>1?` colspan="${sp[1]}"`:''}${/^-?[\d,.]+%?$/.test(v)?' class="n"':''}>${esc(v)}</td>`}
+      h+=`<tr>${row}</tr>`}
+    sheets.push({n:s.getAttribute('name')||'',html:h?`<table>${h}</table>`:'',more:tags(doc,'row').length>XR});
+  }
+  let size=0;for(const s of sheets){size+=s.html.length;if(size>700000){s.html='';s.big=1}}
+  return sheets;
+}
+let xvFile=null,xvSheets=[];
+function xvShow(i){$('xv_tabs').innerHTML=xvSheets.length>1?xvSheets.map((s,k)=>`<button type="button" class="btn${k===i?' main':''}" data-sh="${k}">${esc(s.n)}</button>`).join(''):'';
+  const s=xvSheets[i];$('xv_body').innerHTML=s.big?'<p class="xl">大きすぎて表示できません。「ダウンロード」で開いてください。</p>':(s.html||'<p class="xl">このシートは空です。</p>')+(s.more?`<p class="hint">${XR}行目までを出しています。続きは「ダウンロード」で開いてください。</p>`:'');$('xv_body').scrollTo(0,0)}
+async function openView(f){xvFile=f;xvSheets=[];$('xv_name').textContent=f.name;$('xv_tabs').innerHTML='';$('xv_body').innerHTML='<p class="xl">読み込んでいます…</p>';$('xview').showModal();
+  try{const sh=await cloud.getPreview(f.fid);if(!sh||!sh.length)throw new Error('none');xvSheets=sh;xvShow(0)}
+  catch(err){console.error(err);$('xv_body').innerHTML='<p class="xl">表示できませんでした。「ダウンロード」で開いてください。</p>'}}
+$('xv_tabs').addEventListener('click',e=>{const b=e.target.closest('[data-sh]');if(b)xvShow(+b.dataset.sh)});
 async function dlFile(f){toast(`「${f.name}」をダウンロードしています…`);
   try{const u=await cloud.fileUrl(f);const a=document.createElement('a');a.href=u;a.download=f.name;a.rel='noopener';document.body.appendChild(a);a.click();a.remove()}catch(err){console.error(err);toast('ファイルを開けませんでした')}}
-const xvClose=()=>{$('xview').close();$('xv_frame').src='about:blank';xvFile=null};
+const xvClose=()=>{$('xview').close();$('xv_body').innerHTML='';xvFile=null};
 $('xv_close').onclick=xvClose;
 $('xview').addEventListener('cancel',e=>{e.preventDefault();xvClose()});
 $('xv_dl').onclick=()=>{if(xvFile)dlFile(xvFile)};
@@ -536,7 +603,8 @@ async function addFiles(list){
     const fid=Math.random().toString(36).slice(2)+Date.now().toString(36);
     let path='';
     try{if(CLOUD){toast(`「${f.name}」を保存しています…`);path=await cloud.putFile(detailRow.id,fid,f)}else await putBlob(fid,f)}catch(e){console.error(e);toast('ファイルを保存できませんでした');continue}
-    dfiles().push({fid,path,name:f.name,size:f.size,type:f.type,by:me(),at:new Date().toLocaleDateString('ja-JP',{month:'numeric',day:'numeric'})});
+    let pv=false;if(CLOUD&&isXlsx(f)){try{const sh=await readXlsx(f);if(sh.length){await cloud.putPreview(fid,f.name,sh);pv=true}}catch(e){console.warn('preview',e)}}
+    dfiles().push({fid,path,name:f.name,size:f.size,type:f.type,by:me(),at:new Date().toLocaleDateString('ja-JP',{month:'numeric',day:'numeric'}),...(pv?{pv:true}:{})});
     save();renderFiles(); // 1つ付けるごとにすぐ保存（ほかの人の変更が届いても消えないように）
   }
   delArm=null;save();render();renderFiles();
@@ -948,7 +1016,9 @@ async function startCloud(){
     // ExcelやWordなどは「ダウンロード」させる（前に付けたファイルも、開くときに直す）。名前は付けたときのまま
     if(!viewable(f))await S.updateMetadata(r,{contentDisposition:`attachment; filename*=UTF-8''${encodeURIComponent(f.name)}`}).catch(e=>console.warn(e));
     return S.getDownloadURL(r)};
-  cloud.delFile=async f=>{if(f.path)await S.deleteObject(S.ref(st,f.path));await F.setDoc(F.doc(fs,'stats','usage'),{bytes:F.increment(-(f.size||0))},{merge:true})};
+  cloud.putPreview=(fid,name,sheets)=>F.setDoc(F.doc(fs,'previews',fid),{name,sheets,at:Date.now()});
+  cloud.getPreview=async fid=>{const d=await F.getDoc(F.doc(fs,'previews',fid));return d.exists()?d.data().sheets:null};
+  cloud.delFile=async f=>{if(f.pv)F.deleteDoc(F.doc(fs,'previews',f.fid)).catch(()=>{});if(f.path)await S.deleteObject(S.ref(st,f.path));await F.setDoc(F.doc(fs,'stats','usage'),{bytes:F.increment(-(f.size||0))},{merge:true})};
   cloud.backup=async()=>{const sn=await F.getDocs(jobs);const months={};sn.docs.forEach(d=>{const x=d.data();(months[x.month]||=[]).push({...x,id:d.id})});for(const m in months)months[m].sort((a,b)=>(a.ord??0)-(b.ord??0));return {months,settings:db.settings}};
   let armImport=false;
   $('importBtn').onclick=async()=>{
