@@ -91,6 +91,13 @@ main{max-width:980px;margin:0 auto;padding:16px 16px 120px}
 .empty .btn{margin:6px}
 dialog{border:0;border-radius:16px;padding:0;width:min(560px,94vw);max-height:92vh;overflow:auto}
 dialog::backdrop{background:rgba(20,30,25,.45)}
+#xview{width:96vw;max-width:1400px;height:92vh;max-height:92vh;overflow:hidden}
+#xview .xb{display:flex;flex-direction:column;height:100%}
+#xview .xh{display:flex;gap:8px;align-items:center;padding:10px 12px;border-bottom:1px solid var(--line)}
+#xview .xh p{margin:0;flex:1;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#xview .xw{position:relative;flex:1;background:#f3f3f3}
+#xview iframe{position:absolute;inset:0;width:100%;height:100%;border:0;background:transparent}
+#xview .xl{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#666}
 .dl{padding:20px}
 .dl h2{margin:0 0 14px;font-size:20px}
 label{display:block;margin-bottom:12px;font-size:14px;color:var(--sub)}
@@ -224,6 +231,12 @@ main{padding:10px 16px 90px}
     <button type="button" class="btn" id="d_edit" style="margin-right:auto">中身を直す</button>
     <button type="button" class="btn" id="d_close">閉じる</button>
   </div>
+</div></dialog>
+
+<!-- Excel・Word・PowerPointをアプリの中で見る（Microsoftの表示サービスを使う） -->
+<dialog id="xview"><div class="xb">
+  <div class="xh"><p id="xv_name"></p><button type="button" class="btn" id="xv_dl">ダウンロード</button><button type="button" class="btn" id="xv_close">閉じる</button></div>
+  <div class="xw"><div class="xl" id="xv_wait">読み込んでいます…</div><iframe id="xv_frame" title="ファイルのプレビュー"></iframe></div>
 </div></dialog>
 
 <!-- PDF・Excelの設定 -->
@@ -501,10 +514,22 @@ let detailRow=null,delArm=null;
 const dfiles=()=>(detailRow.files||=[]);
 function renderFiles(){
   const draftFiles=dfiles();
-  $('fileList').innerHTML=draftFiles.length?draftFiles.map((f,i)=>`<div class="f"><p>${esc(f.name)}<br><small>${kb(f.size)}・${esc(f.by||'')}${f.by?'さん ':''}${esc(f.at||'')}</small></p><button type="button" class="btn" data-open="${i}">開く</button><button type="button" class="btn danger" data-del="${i}">${delArm===i?'本当に消す':'消す'}</button></div>`).join(''):'<div class="none">まだファイルはありません。</div>';
+  $('fileList').innerHTML=draftFiles.length?draftFiles.map((f,i)=>`<div class="f"><p>${esc(f.name)}<br><small>${kb(f.size)}・${esc(f.by||'')}${f.by?'さん ':''}${esc(f.at||'')}</small></p>${CLOUD&&office(f)?`<button type="button" class="btn main" data-view="${i}">見る</button><button type="button" class="btn" data-open="${i}">保存</button>`:`<button type="button" class="btn" data-open="${i}">${viewable(f)?'開く':'保存'}</button>`}<button type="button" class="btn danger" data-del="${i}">${delArm===i?'本当に消す':'消す'}</button></div>`).join(''):'<div class="none">まだファイルはありません。</div>';
 }
 // PDFと写真はブラウザで見る。それ以外（Excel・Wordなど）はダウンロードしてパソコンのアプリで開く
 const viewable=f=>/pdf|image/i.test(f.type||'')||/\.(pdf|png|jpe?g|gif|webp)$/i.test(f.name||'');
+// Excel・Word・PowerPointは「見る」でアプリの中に表示（Microsoftの表示サービス）。10MBまで
+const office=f=>/\.(xlsx|xlsm|xlsb|xls|docx|doc|pptx|ppt)$/i.test(f.name||'')&&(f.size||0)<=10*1024*1024;
+let xvFile=null;
+async function openView(f){xvFile=f;$('xv_name').textContent=f.name;$('xv_wait').textContent='読み込んでいます…';$('xv_frame').src='about:blank';$('xview').showModal();
+  try{const u=await cloud.fileUrl(f);$('xv_frame').src='https://view.officeapps.live.com/op/embed.aspx?src='+encodeURIComponent(u)}
+  catch(err){console.error(err);$('xv_wait').textContent='ファイルを開けませんでした'}}
+async function dlFile(f){toast(`「${f.name}」をダウンロードしています…`);
+  try{const u=await cloud.fileUrl(f);const a=document.createElement('a');a.href=u;a.download=f.name;a.rel='noopener';document.body.appendChild(a);a.click();a.remove()}catch(err){console.error(err);toast('ファイルを開けませんでした')}}
+const xvClose=()=>{$('xview').close();$('xv_frame').src='about:blank';xvFile=null};
+$('xv_close').onclick=xvClose;
+$('xview').addEventListener('cancel',e=>{e.preventDefault();xvClose()});
+$('xv_dl').onclick=()=>{if(xvFile)dlFile(xvFile)};
 async function addFiles(list){
   for(const f of list){
     if(f.size>20*1024*1024){toast(`「${f.name}」は大きすぎます（20MBまで）`);continue}
@@ -524,11 +549,11 @@ const dz=$('drop');
 ['dragleave','drop'].forEach(t=>dz.addEventListener(t,e=>{e.preventDefault();dz.classList.remove('on')}));
 dz.addEventListener('drop',e=>{const l=[...e.dataTransfer.files];if(l.length)needName(()=>addFiles(l))});
 $('fileList').addEventListener('click',async e=>{
-  const o=e.target.closest('[data-open]'),d=e.target.closest('[data-del]');
+  const o=e.target.closest('[data-open]'),d=e.target.closest('[data-del]'),v=e.target.closest('[data-view]');
+  if(v&&CLOUD){openView(dfiles()[+v.dataset.view]);return}
   if(o&&CLOUD){const f=dfiles()[+o.dataset.open];
     if(viewable(f)){const w=window.open('','_blank');try{const u=await cloud.fileUrl(f);if(w)w.location=u;else location.href=u}catch(err){if(w)w.close();toast('ファイルを開けませんでした')}return}
-    toast(`「${f.name}」をダウンロードしています…`);
-    try{const u=await cloud.fileUrl(f);const a=document.createElement('a');a.href=u;a.download=f.name;a.rel='noopener';document.body.appendChild(a);a.click();a.remove()}catch(err){console.error(err);toast('ファイルを開けませんでした')}return}
+    dlFile(f);return}
   if(o){const f=dfiles()[+o.dataset.open];const b=await getBlob(f.fid).catch(()=>null);if(!b){toast('ファイルが見つかりません');return}
     const a=document.createElement('a');a.href=URL.createObjectURL(b);
     if(viewable(f))a.target='_blank';else a.download=f.name;
